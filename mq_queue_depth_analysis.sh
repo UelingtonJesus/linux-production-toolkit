@@ -127,13 +127,14 @@ recs() {
 ga() { grep -o -E "(^|[[:space:]])$1\([^)]*\)" | head -1 | sed -r 's/^[[:space:]]*[A-Za-z0-9_]+\(//; s/\)$//; s/^ +//; s/ +$//'; }
 
 MQRUN=""   # prefixo opcional (sudo -n -u mqm) quando o usuário logado não tem acesso
+fixc() { case "$1" in *\(*) case "$1" in *\)*) printf '%s' "$1" ;; *) printf '%s)' "$1" ;; esac ;; *) printf '%s' "$1" ;; esac; }
 mqsc() { printf '%s\n' "$1" | $MQRUN ${MQBIN:+$MQBIN/}runmqsc "$QM" 2>&1; }
 
 # ============================ 1. AMBIENTE MQ =================================
 hr "1. HOST E AMBIENTE IBM MQ"
 echo "Host.....: $(hostname -f 2>/dev/null || hostname)"
 echo "Data.....: $(date '+%F %T %Z') | Executando como: $ME (grupos: $(id -Gn | tr ' ' ','))"
-id -Gn | tr ' ' '\n' | grep -qx mqm && echo "Grupo mqm: SIM" || echo "Grupo mqm: NÃO (runmqsc provavelmente negará acesso)"
+id -Gn | tr ' ' '\n' | grep -qx mqm && echo "Grupo mqm: SIM" || echo "Grupo mqm: NÃO (o acesso ao runmqsc pode vir de setmqaut/sudo; é testado abaixo)"
 
 MQBIN=""
 for d in /opt/mqm/bin /usr/mqm/bin $(ls -d /opt/mqm*/bin /opt/ibm/mq*/bin 2>/dev/null); do
@@ -145,7 +146,7 @@ if [ -z "$MQBIN" ]; then
 else
   export PATH="$MQBIN:$PATH"
   echo "MQ bin...: $MQBIN"
-  echo "Versão...: $( (dspmqver -f 2 2>/dev/null | head -1) || true) $(dspmqver -b 2>/dev/null | head -1)"
+  echo "Versão...: IBM MQ $(dspmqver -f 2 2>/dev/null | head -1 | sed 's/^ *Version: *//')"
 fi
 
 echo; echo "--- Queue managers ---"
@@ -217,6 +218,7 @@ if [ "$NOACCESS" = 1 ]; then
 fi
 
 if [ "$NOACCESS" = 0 ]; then
+echo; echo "Acesso ao runmqsc: OK (como '$ME'${MQRUN:+ via sudo mqm})"
 # ============================ 3. DEFINIÇÃO DA FILA ===========================
 hr "2. FILA $QUEUE"
 QDEF=$(mqsc "DISPLAY QUEUE('$QUEUE') ALL")
@@ -265,8 +267,9 @@ else
   echo "Msgs não commitadas (UNCOM): ${UNC:-?}"
   echo "Idade da msg mais antiga (MSGAGE): $( [ -n "$MAGE" ] && fdur "$MAGE" || echo n/d )"
   echo "Tempo médio na fila (QTIME curto/longo, µs): ${QT:-n/d}"
-  echo "Último GET: ${LGD:-nunca} ${LGT}  ${GAGE:+(há $(fdur "$GAGE"))}"
-  echo "Último PUT: ${LPD:-nunca} ${LPT}  ${PAGE:+(há $(fdur "$PAGE"))}"
+  MONQ=$(printf '%s' "$QL" | ga MONQ)
+  if [ -n "$LGD" ]; then echo "Último GET: $LGD $LGT  ${GAGE:+(há $(fdur "$GAGE"))}"; else echo "Último GET: n/d (nenhum GET registrado desde o início do QMgr ou monitoramento desligado; MONQ=${MONQ:-?})"; fi
+  if [ -n "$LPD" ]; then echo "Último PUT: $LPD $LPT  ${PAGE:+(há $(fdur "$PAGE"))}"; else echo "Último PUT: n/d (nenhum PUT registrado desde o início do QMgr ou monitoramento desligado; MONQ=${MONQ:-?})"; fi
 
   echo; echo "Coletando 2ª amostra em ${INT}s para medir tendência..."
   sleep "$INT"
@@ -290,19 +293,26 @@ else
 
   # ============================ 5. QUEM ESTÁ CONECTADO ========================
   hr "4. QUEM ESTÁ CONECTADO NA FILA (consumidores e produtores)"
+  CH=$(mqsc "DISPLAY CHSTATUS(*) ALL" | recs)
   H=$(mqsc "DISPLAY QSTATUS('$QUEUE') TYPE(HANDLE) ALL" | recs)
   if [ -z "$H" ]; then echo "Nenhum handle aberto: NENHUMA aplicação está com a fila aberta agora."
   else
-    printf "%-10s %-22s %-12s %-9s %-18s %-22s %s\n" PAPEL APLICACAO USUARIO PID CANAL ORIGEM ESTADO
+    printf "%-20s %-22s %-12s %-9s %-24s %-30s %-12s %s\n" PAPEL APLICACAO USUARIO PID CANAL ORIGEM QM_REMOTO ESTADO
     printf '%s\n' "$H" | while IFS= read -r l; do
-      ot=$(printf '%s' "$l" | ga OPENTYPE); case "$ot" in INPUT) role=CONSUMIDOR ;; OUTPUT) role=PRODUTOR ;; BROWSE) role=BROWSE ;; *) role=${ot:-?} ;; esac
-      conn=$(printf '%s' "$l" | ga CONNAME); ipo=${conn%%(*}
-      printf "%s|%s|%s|%s|%s|%s|%s\n" "$role" "$(printf '%s' "$l" | ga APPLTAG)" "$(printf '%s' "$l" | ga USERID)" "$(printf '%s' "$l" | ga PID)" "$(printf '%s' "$l" | ga CHANNEL)" "${ipo:-local}" "$(printf '%s' "$l" | ga ASTATE)"
-    done | sort | uniq -c | sort -rn | head -n "$((TOPN*2))" | while IFS='|' read -r a b c d e f g; do
-      cnt=$(echo "$a" | awk '{print $1}'); role=$(echo "$a" | awk '{print $2}')
+      inp=$(printf '%s' "$l" | ga INPUT); out=$(printf '%s' "$l" | ga OUTPUT); brw=$(printf '%s' "$l" | ga BROWSE)
+      role=""; case "$inp" in SHARED|EXCL) role="CONSUMIDOR" ;; esac
+      [ "$out" = YES ] && role="${role:+$role+}PRODUTOR"
+      [ "$brw" = YES ] && role="${role:+$role+}BROWSE"
+      [ -z "$role" ] && role="(aberta)"
+      conn=$(fixc "$(printf '%s' "$l" | ga CONNAME)"); ipo=${conn%%(*}; ch=$(printf '%s' "$l" | ga CHANNEL)
+      rq=""; [ -n "$ch" ] && rq=$(printf '%s\n' "$CH" | grep -F "CHANNEL($ch)" | grep -F -- "${ipo:-@@}" | head -1 | ga RQMNAME)
+      printf "%s|%s|%s|%s|%s|%s|%s|%s\n" "$role" "$(printf '%s' "$l" | ga APPLTAG)" "$(printf '%s' "$l" | ga USERID)" "$(printf '%s' "$l" | ga PID)" "$ch" "${ipo:-local}" "${rq:--}" "$(printf '%s' "$l" | ga ASTATE)"
+    done | sort | uniq -c | sort -rn | head -n "$((TOPN*2))" | while IFS='|' read -r a b c d e f g h; do
+      cnt=$(echo "$a" | awk '{print $1}'); role=$(echo "$a" | sed -r 's/^ *[0-9]+ //')
       host=""; case "$f" in local|"") ;; *) host=$(getent hosts "$f" 2>/dev/null | awk '{print $2}' | head -1) ;; esac
-      printf "%-10s %-22s %-12s %-9s %-18s %-22s %s (x%s)\n" "$role" "${b:0:22}" "${c:0:12}" "${d:-.}" "${e:0:18}" "${f}${host:+ ($host)}" "${g:-.}" "$cnt"
+      printf "%-20s %-22s %-12s %-9s %-24s %-30s %-12s %s (x%s)\n" "$role" "${b:0:22}" "${c:-.}" "${d:-.}" "${e:0:24}" "${f}${host:+ ($host)}" "$g" "${h:-.}" "$cnt"
     done
+    echo "(APLICACAO amqrmppa/runmqchl = agente de canal MQ: a origem é outro queue manager, indicado em QM_REMOTO; o produtor real está lá.)"
     echo
     echo "Processos LOCAIS (PIDs acima, conexão bindings) neste servidor:"
     printf '%s\n' "$H" | while IFS= read -r l; do [ -z "$(printf '%s' "$l" | ga CHANNEL)" ] && printf '%s\n' "$(printf '%s' "$l" | ga PID)"; done | sort -u | grep -E '^[0-9]+$' | head -10 | while read -r p; do
@@ -313,7 +323,6 @@ else
 
   # ============================ 6. CANAIS =====================================
   hr "5. CANAIS"
-  CH=$(mqsc "DISPLAY CHSTATUS(*) ALL" | recs)
   if [ "$USAGE" = XMITQ ]; then
     echo "Esta é uma FILA DE TRANSMISSÃO: mensagens acumulam quando o canal sender não envia."
     DEFS=$(mqsc "DISPLAY CHANNEL(*) WHERE(XMITQ EQ '$QUEUE')" | recs | grep -o 'CHANNEL([^)]*)' | sed 's/CHANNEL(//;s/)$//')
@@ -327,7 +336,7 @@ else
   echo; echo "--- Canais com status (não-SVRCONN) ---"
   printf "%-26s %-8s %-12s %-24s %-9s %s\n" CANAL TIPO STATUS CONEXAO MSGS ULTIMA_MSG
   printf '%s\n' "$CH" | grep -v 'CHLTYPE(SVRCONN)' | while IFS= read -r l; do
-    printf "%-26s %-8s %-12s %-24s %-9s %s %s\n" "$(printf '%s' "$l" | ga CHANNEL)" "$(printf '%s' "$l" | ga CHLTYPE)" "$(printf '%s' "$l" | ga STATUS)" "$(printf '%s' "$l" | ga CONNAME | cut -c1-24)" "$(printf '%s' "$l" | ga MSGS)" "$(printf '%s' "$l" | ga LSTMSGDA)" "$(printf '%s' "$l" | ga LSTMSGTI)"
+    printf "%-26s %-8s %-12s %-24s %-9s %s %s\n" "$(printf '%s' "$l" | ga CHANNEL)" "$(printf '%s' "$l" | ga CHLTYPE)" "$(printf '%s' "$l" | ga STATUS)" "$(fixc "$(printf '%s' "$l" | ga CONNAME)" | cut -c1-24)" "$(printf '%s' "$l" | ga MSGS)" "$(printf '%s' "$l" | ga LSTMSGDA)" "$(printf '%s' "$l" | ga LSTMSGTI)"
   done | head -n "$((TOPN+5))"
   BADCH=$(printf '%s\n' "$CH" | grep -v 'CHLTYPE(SVRCONN)' | grep -E 'STATUS\((RETRYING|STOPPED|BINDING|PAUSED|STOPPING)\)' | wc -l)
   flag "$(lvl "$BADCH" 1 1)" "Canais não-SVRCONN com problema (RETRYING/STOPPED/PAUSED): $BADCH"
@@ -337,16 +346,23 @@ else
   # ============================ 7. OUTRAS FILAS ===============================
   hr "6. OUTRAS FILAS COM MENSAGENS NO QUEUE MANAGER (top $TOPN)"
   DLQ=$(mqsc "DISPLAY QMGR DEADQ" | recs | head -1 | ga DEADQ)
-  mqsc "DISPLAY QLOCAL(*) CURDEPTH MAXDEPTH WHERE(CURDEPTH GT 0)" | recs | while IFS= read -r l; do
+  OQ=$(mqsc "DISPLAY QLOCAL(*) CURDEPTH MAXDEPTH WHERE(CURDEPTH GT 0)" | recs)
+  [ -z "$(printf '%s' "$OQ" | grep -v 'QUEUE(SYSTEM\.')" ] && echo "  Nenhuma fila de aplicação com mensagens agora."
+  printf '%s\n' "$OQ" | while IFS= read -r l; do
     n=$(printf '%s' "$l" | ga QUEUE); d=$(printf '%s' "$l" | ga CURDEPTH); m=$(printf '%s' "$l" | ga MAXDEPTH)
     case "$n" in SYSTEM.*) [ "$n" != "$DLQ" ] && continue ;; esac
     echo "$d $m $n"
   done | sort -rn | head -n "$TOPN" | awk -v dlq="$DLQ" '{p=($2>0)?$1*100/$2:0; printf "  %8d msgs  %5.1f%% de %-8d %s%s\n",$1,p,$2,$3,($3==dlq)?"   <== DEAD LETTER QUEUE":""}'
-  echo "Dead letter queue: ${DLQ:-n/d}"
-  DLD=$(mqsc "DISPLAY QLOCAL('$DLQ') CURDEPTH" | recs | head -1 | ga CURDEPTH)
+  echo "Dead letter queue: ${DLQ:-não configurada no queue manager}"
+  DLD=""; [ -n "$DLQ" ] && DLD=$(mqsc "DISPLAY QLOCAL('$DLQ') CURDEPTH" | recs | head -1 | ga CURDEPTH)
   [ -n "$DLD" ] && [ "$DLD" -gt 0 ] 2>/dev/null && { flag 1 "Dead letter queue $DLQ com $DLD mensagens"; dx "DLQ ($DLQ) tem $DLD msgs: mensagens não entregues; ver cabeçalho MQDLH (motivo) com o admin MQ."; }
 
   # ============================ DIAGNÓSTICO ===================================
+  if [ "$DEPTH" -eq 0 ] && [ "${D2:-0}" -eq 0 ]; then
+    dx "Fila VAZIA agora: o alerta de profundidade já normalizou; a causa do acúmulo anterior não pode ser inferida só pelo estado atual."
+    [ "$IP" -eq 0 ] && dx "Sem consumidor conectado neste instante (IPPROCS=0): comum em consumidores batch/intermitentes que conectam, drenam e desconectam. Se o alerta se repete, confirmar com o dono da aplicação consumidora o horário/frequência da rotina."
+    dx "Para apurar o incidente passado: pedir ao admin MQ o AMQERR01.LOG da janela do alerta e habilitar monitoramento (ALTER QLOCAL('$QUEUE') MONQ(MEDIUM)) para ter MSGAGE/último GET/PUT nos próximos eventos; rode este script DURANTE o alerta."
+  fi
   [ "$GETS" = DISABLED ] && { dx "GET está INIBIDO (GET(DISABLED)) na fila: consumidores não conseguem ler. Reabilitar com ALTER QLOCAL('$QUEUE') GET(ENABLED) via admin MQ."; flag 2 "Fila com GET(DISABLED)"; }
   [ "$PUTS" = DISABLED ] && dx "PUT inibido (PUT(DISABLED)): produtores não conseguem gravar."
   if [ "$USAGE" != XMITQ ]; then
@@ -395,7 +411,9 @@ if [ -r "$LOGF" ]; then
   tail -n 3000 "$LOGF" | grep -i -F -- "$QUEUE" | tail -n 5 | cut -c1-190 | sed 's/^/  /'
 else
   echo "Log $LOGF sem permissão de leitura (grupo mqm) ou inexistente."
-  dx "Logs do MQ ilegíveis para '$ME': pedir ao admin MQ o trecho recente de $LOGF (procurar AMQ9xxx de canal e AMQ7xxx de aplicação)."
+  if [ "${D2:-0}" -gt 0 ] 2>/dev/null || printf '%s' "$SUMMARY" | grep -q 'CRITICO\|ATENCAO'; then
+    dx "Logs do MQ ilegíveis para '$ME': pedir ao admin MQ o trecho recente de $LOGF (procurar AMQ9xxx de canal e AMQ7xxx de aplicação)."
+  fi
 fi
 
 # ============================ DIRECIONAMENTO =================================
