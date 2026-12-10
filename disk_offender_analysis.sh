@@ -280,7 +280,7 @@ for T in $TARGETS; do
   [ -n "$PROC1" ] && echo "Acionar (processo) : $(team_for_user "$(echo $PROC1 | awk '{print $1}')")  [processo $PROC1]"
   [ -n "$DENIED" ] && echo "Obs: há diretórios ilegíveis neste filesystem (seção 3b) - o ofensor real pode estar neles."
 done
-echo; echo "Análise concluída (somente leitura, nada foi alterado)."
+echo; echo "Análise concluída."
 EOF
 
 # --- Execução via SSH -------------------------------------------------------
