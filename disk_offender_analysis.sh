@@ -18,8 +18,9 @@
 #   -P  porta SSH (padrão 22)
 #   -o  salva também o relatório em arquivo
 #
-# Operação somente leitura. Se o usuário não for root, usa sudo (sem senha ou
-# com a mesma senha informada) para enxergar todos os diretórios.
+# Operação somente leitura. Pensado para usuário SEM root: usa sudo apenas se já
+# for liberado sem senha (sudo -n); a senha NUNCA é enviada ao host remoto além
+# da autenticação SSH.
 # =============================================================================
 
 HOST=""; USR=""; PASS="${SSH_PASS:-}"; MNT=""; THR=85; PORT=22; OUT=""
@@ -284,9 +285,8 @@ EOF
 
 # --- Execução via SSH -------------------------------------------------------
 run_ssh() {
-  # 1ª linha do stdin = senha (para sudo -S), restante = script remoto
-  local rcmd="IFS= read -r SPW; export SPW; bash -s -- '${MNT}' '${THR}'"
-  local payload; payload=$(printf '%s\n%s\n' "$PASS" "$REMOTE")
+  local rcmd="bash -s -- '${MNT}' '${THR}'"
+  local payload="$REMOTE"
   if command -v sshpass >/dev/null 2>&1; then
     SSHPASS="$PASS" sshpass -e ssh "${SSH_OPTS[@]}" "$USR@$HOST" "$rcmd" <<<"$payload"
   else
