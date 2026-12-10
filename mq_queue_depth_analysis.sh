@@ -52,7 +52,7 @@ while [ -z "$USR" ];    do read -rp "Usuário SSH: " USR; done
 if [ -z "$PASS" ]; then
   while [ -z "$PASS" ]; do read -rsp "Senha de $USR@$HOST: " PASS; echo >&2; done
 fi
-while [ -z "$TARGET" ]; do read -rp "Alerta ou fila (ex: qm-prdsigitm-queue-SIGITM.SAGRE.RESPOSTA): " TARGET; done
+while [ -z "$TARGET" ]; do read -rp "Nome da fila: " TARGET; done
 if [ "$INTERATIVO" = 1 ]; then
   if [ -z "$QMHINT" ]; then read -rp "Queue manager [Enter = detectar automaticamente]: " QMHINT; fi
   read -rp "Porta SSH [$PORT]: " P_IN; PORT=${P_IN:-$PORT}
@@ -162,8 +162,21 @@ if [ -n "$QMLIST" ]; then
   if [ -z "$QM" ]; then
     NQ=$(printf '%s\n' "$NAMES" | grep -c .)
     if [ "$NQ" -eq 1 ]; then QM=$NAMES; else
-      QM=$(printf '%s\n' "$QMLIST" | grep -i 'Running' | grep -o 'QMNAME([^)]*)' | head -1 | sed 's/QMNAME(//;s/)$//')
-      echo "AVISO: queue manager não identificado pela dica '${QMHINT:-nenhuma}'; usando '$QM'. Informe com -Q."
+      # sem dica: procura a fila em cada queue manager em execução
+      RUNNING=$(printf '%s\n' "$QMLIST" | grep 'STATUS(Running' | grep -o 'QMNAME([^)]*)' | sed 's/QMNAME(//;s/)$//')
+      UQ0=$(printf '%s' "$QUEUE" | tr 'a-z' 'A-Z'); MATCHES=""
+      for n in $RUNNING; do
+        r=$(printf "DISPLAY QUEUE('%s') ALL\n" "$UQ0" | runmqsc "$n" 2>&1)
+        printf '%s' "$r" | grep -q 'AMQ8409I' && MATCHES="$MATCHES $n"
+      done
+      QM=$(echo $MATCHES | awk '{print $1}')
+      if [ -n "$QM" ]; then
+        echo "Fila '$UQ0' localizada no queue manager: $QM"
+        [ "$(echo $MATCHES | wc -w)" -gt 1 ] && echo "AVISO: a fila existe em mais de um queue manager ($MATCHES); usando $QM. Informe -Q para escolher."
+      else
+        QM=$(echo $RUNNING | awk '{print $1}')
+        echo "AVISO: fila não localizada nos queue managers em execução (ou sem acesso ao runmqsc); usando '$QM'. Informe com -Q."
+      fi
     fi
   fi
 fi
