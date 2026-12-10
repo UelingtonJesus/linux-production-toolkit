@@ -358,11 +358,6 @@ else
   [ -n "$DLD" ] && [ "$DLD" -gt 0 ] 2>/dev/null && { flag 1 "Dead letter queue $DLQ com $DLD mensagens"; dx "DLQ ($DLQ) tem $DLD msgs: mensagens não entregues; ver cabeçalho MQDLH (motivo) com o admin MQ."; }
 
   # ============================ DIAGNÓSTICO ===================================
-  if [ "$DEPTH" -eq 0 ] && [ "${D2:-0}" -eq 0 ]; then
-    dx "Fila VAZIA agora: o alerta de profundidade já normalizou; a causa do acúmulo anterior não pode ser inferida só pelo estado atual."
-    [ "$IP" -eq 0 ] && dx "Sem consumidor conectado neste instante (IPPROCS=0): comum em consumidores batch/intermitentes que conectam, drenam e desconectam. Se o alerta se repete, confirmar com o dono da aplicação consumidora o horário/frequência da rotina."
-    dx "Para apurar o incidente passado: pedir ao admin MQ o AMQERR01.LOG da janela do alerta e habilitar monitoramento (ALTER QLOCAL('$QUEUE') MONQ(MEDIUM)) para ter MSGAGE/último GET/PUT nos próximos eventos; rode este script DURANTE o alerta."
-  fi
   [ "$GETS" = DISABLED ] && { dx "GET está INIBIDO (GET(DISABLED)) na fila: consumidores não conseguem ler. Reabilitar com ALTER QLOCAL('$QUEUE') GET(ENABLED) via admin MQ."; flag 2 "Fila com GET(DISABLED)"; }
   [ "$PUTS" = DISABLED ] && dx "PUT inibido (PUT(DISABLED)): produtores não conseguem gravar."
   if [ "$USAGE" != XMITQ ]; then
@@ -407,13 +402,23 @@ if [ -r "$LOGF" ]; then
   tail -n 2000 "$LOGF" | grep -o 'AMQ[0-9]\{4,5\}[EIW]' | sort | uniq -c | sort -rn | head -8 | sed 's/^/  /'
   echo "Últimas ocorrências de erro/aviso:"
   tail -n 400 "$LOGF" | grep -E 'AMQ[0-9]{4,5}[EW]:' | tail -n 8 | cut -c1-190 | sed 's/^/  /'
+  # Erros (sufixo E) nas últimas 24h, usando o carimbo ISO Time(AAAA-MM-DDThh:mm:ss) dos blocos do log
+  D_NOW=$(date +%Y-%m-%d); D_PREV=$(date -d '1 day ago' +%Y-%m-%d 2>/dev/null)
+  LOGERR=$(tail -n 3000 "$LOGF" | awk -v a="$D_NOW" -v b="$D_PREV" '
+    /Time\([0-9]{4}-[0-9]{2}-[0-9]{2}T/ { match($0,/[0-9]{4}-[0-9]{2}-[0-9]{2}/); d=substr($0,RSTART,10); iso=1; recent=(d==a||d==b) }
+    /AMQ[0-9]{4,5}E:/ { if (recent) n++ }
+    END { print n+0 }')
+  if [ "${LOGERR:-0}" -gt 0 ] 2>/dev/null; then
+    flag 1 "Log de erros do MQ: $LOGERR erro(s) AMQ...E nas últimas 24h (ver seção 7)"
+    dx "Há $LOGERR erro(s) AMQ...E recentes no AMQERR01.LOG (últimas 24h): analisar os códigos listados na seção 7."
+  else
+    flag 0 "Log de erros do MQ: nenhum erro AMQ...E nas últimas 24h (últimas 3000 linhas)"
+  fi
   echo "Menções à fila '$QUEUE' no log:"
   tail -n 3000 "$LOGF" | grep -i -F -- "$QUEUE" | tail -n 5 | cut -c1-190 | sed 's/^/  /'
 else
   echo "Log $LOGF sem permissão de leitura (grupo mqm) ou inexistente."
-  if [ "${D2:-0}" -gt 0 ] 2>/dev/null || printf '%s' "$SUMMARY" | grep -q 'CRITICO\|ATENCAO'; then
-    dx "Logs do MQ ilegíveis para '$ME': pedir ao admin MQ o trecho recente de $LOGF (procurar AMQ9xxx de canal e AMQ7xxx de aplicação)."
-  fi
+  flag 1 "Log de erros do MQ NÃO verificado (sem leitura de $LOGF por '$ME')"
 fi
 
 # ============================ DIRECIONAMENTO =================================
@@ -421,17 +426,21 @@ hr "8. DIAGNÓSTICO E DIRECIONAMENTO DA TRATATIVA"
 echo "Queue manager: ${QM:-n/d} | Fila: $QUEUE"
 [ "$NOACCESS" = 0 ] && echo "Profundidade: ${D2:-$DEPTH} (${PCT}% de $MAXD) | Consumidores: $IP | Produtores: $OP | Tendência: ${TREND:-n/d}"
 echo
-if [ -n "$DX" ]; then echo "Causa provável / ações:"; printf '%s' "$DX"; else echo "Nenhuma causa evidente identificada com as informações disponíveis."; fi
+if [ -n "$DX" ]; then
+  echo "Causa provável / ações:"; printf '%s' "$DX"
+  echo
+  echo "Acionar:"
+  echo "  - Consumidor/produtor (aplicação): usar APLICACAO, USUARIO e ORIGEM (IP) da seção 4 -> $(team_for_user "$ME")"
+  echo "  - Queue manager, canais, listener, DLQ: $(team_for_user mqm)"
+  echo "  - Disco/SO (/var/mqm): $(team_for_user root)"
+else
+  echo "Nenhum problema identificado."
+fi
 echo
-echo "Acionar:"
-echo "  - Consumidor/produtor (aplicação): usar APLICACAO, USUARIO e ORIGEM (IP) da seção 4 -> $(team_for_user "$ME")"
-echo "  - Queue manager, canais, listener, DLQ: $(team_for_user mqm)"
-echo "  - Disco/SO (/var/mqm): $(team_for_user root)"
-echo "Observação: nenhuma mensagem foi lida, movida ou removida; nada foi alterado. Qualquer ação (limpar fila, reiniciar canal/app) deve ser feita pelo dono."
 
 hr "9. RESUMO"
 printf '%s' "$SUMMARY"
-NC=$(printf '%s' "$SUMMARY" | grep -c 'CRITICO'); NA=$(printf '%s' "$SUMMARY" | grep -c 'ATENCAO')
+NC=$(printf '%s' "$SUMMARY" | grep -c '^\[CRITICO\]'); NA=$(printf '%s' "$SUMMARY" | grep -c '^\[ATENCAO\]')
 echo
 if [ "$NC" -gt 0 ]; then echo "STATUS GERAL: CRÍTICO ($NC crítico(s), $NA atenção)"
 elif [ "$NA" -gt 0 ]; then echo "STATUS GERAL: ATENÇÃO ($NA ponto(s) de atenção)"
