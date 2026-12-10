@@ -1,7 +1,7 @@
 # linux-production-toolkit
 Bash toolkit for Linux system diagnostics, troubleshooting, and production environment analysis.
 
-Both scripts connect to a remote server over SSH, are **read-only** and need **no root** (they only use `/proc`, `ps`, `df`, `du`, `find`). They run interactively when called without parameters and work on old (e.g. EL6) and recent distros.
+The scripts connect to a remote server over SSH, are **read-only** and need **no root** (they only use `/proc`, `ps`, `df`, `du`, `find`). They run interactively when called without parameters and work on old (e.g. EL6) and recent distros.
 
 ## Scripts
 
@@ -31,6 +31,22 @@ Finds who is filling a filesystem (e.g. `/opt`).
 ./disk_offender_analysis.sh -H <host|ip> -u <user> [-p <pass>] [-m /opt] [-t 85] [-P 22] [-o report.txt]
 ```
 
+### `mq_queue_depth_analysis.sh`
+Analyzes IBM MQ **queue depth alerts** (e.g. `qm-prdsigitm-queue-SIGITM.SAGRE.RESPOSTA - depth 501`).
+- Accepts the alert text or just the queue name; detects the queue manager automatically
+- Queue definition and status: depth vs MAXDEPTH, consumers/producers, uncommitted messages, oldest message age, last GET/PUT
+- Trend over a second sample (growing / draining / stable) with ETA to empty
+- Who is connected: application, user, PID, channel and source IP of consumers and producers
+- Channels and listeners (transmission queues point to the sender channel), other queues with messages, dead letter queue
+- MQ error log summary and `/var/mqm` disk usage
+- Probable cause (no consumer, stuck/slow consumer, production > consumption, stopped channel, GET disabled, ...) and who to call
+- Read-only (only `DISPLAY`/`dspmq`); needs the `mqm` group for `runmqsc`. Run it with `-u mqm` where available, or it uses `sudo -n -u mqm` if allowed. Without access it reports what it can and what the MQ admin must run
+
+```bash
+./mq_queue_depth_analysis.sh                   # interactive
+./mq_queue_depth_analysis.sh -H <host|ip> -u <user> -q <alert|queue> [-Q <qmgr>] [-p <pass>] [-P 22] [-i 10] [-n 10] [-o report.txt]
+```
+
 ## Requirements
 Local: `bash`, `ssh`, and `sshpass` (or OpenSSH >= 8.4 for the `SSH_ASKPASS` fallback).
-Remote: Linux with `bash`, `awk`, `ps`, `df`, `du`, `find`.
+Remote: Linux with `bash`, `awk`, `ps`, `df`, `du`, `find` (plus IBM MQ client tools for the MQ script).
