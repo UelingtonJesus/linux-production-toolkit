@@ -418,7 +418,7 @@ echo
 if [ "$NC" -gt 0 ]; then echo "STATUS GERAL: CRÍTICO ($NC crítico(s), $NA atenção)"
 elif [ "$NA" -gt 0 ]; then echo "STATUS GERAL: ATENÇÃO ($NA ponto(s) de atenção)"
 else echo "STATUS GERAL: OK"; fi
-echo "Análise concluída (somente leitura)."
+echo "Análise concluída."
 EOF
 
 # --- Execução via SSH -------------------------------------------------------
